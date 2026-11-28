@@ -1,0 +1,62 @@
+// Cloudflare Worker: lấy m3u8 từ trang embed và phát qua CORS cho app PhimTV.
+// Triển khai: dash.cloudflare.com → Workers & Pages → Create Worker → dán file này → Deploy.
+// Rồi điền địa chỉ worker vào biến PROXY trong index.html.
+
+// Nên điền các tên miền được phép để người lạ không dùng ké proxy của bạn.
+// Để trống [] = cho phép mọi tên miền.
+const ALLOW = []; // ví dụ: ['nguonc.com', 'streamc.xyz']
+
+const UA = 'Mozilla/5.0 (Linux; Android 11; AFTMM) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36';
+const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*' };
+
+const allowed = (u) => {
+  try {
+    const h = new URL(u).hostname;
+    return !ALLOW.length || ALLOW.some((a) => h === a || h.endsWith('.' + a));
+  } catch (e) { return false; }
+};
+
+export default {
+  async fetch(req) {
+    if (req.method === 'OPTIONS') return new Response(null, { headers: CORS });
+    const u = new URL(req.url);
+    const target = u.searchParams.get('url');
+    if (!target || !allowed(target)) return new Response('bad url', { status: 400, headers: CORS });
+
+    const origin = new URL(target).origin;
+    const headers = { 'User-Agent': UA, Referer: origin + '/', Origin: origin };
+
+    // 1) /m3u8?url=<trang embed> → {"m3u8": "..."} (tìm link .m3u8 trong mã nguồn trang)
+    if (u.pathname === '/m3u8') {
+      const r = await fetch(target, { headers });
+      const html = (await r.text()).replace(/\\\//g, '/');
+      const m = html.match(/https?:\/\/[^"'\s<>\\]+?\.m3u8[^"'\s<>\\]*/);
+      return new Response(JSON.stringify({ m3u8: m ? m[0] : null }), {
+        headers: { ...CORS, 'Content-Type': 'application/json' },
+      });
+    }
+
+    // 2) /proxy?url=<m3u8 hoặc đoạn video> → trả về kèm CORS, viết lại đường dẫn trong playlist
+    if (u.pathname === '/proxy') {
+      const full = u.searchParams.get('full') === '1'; // 1 = đoạn video cũng đi qua worker
+      const r = await fetch(target, { headers });
+      const ct = r.headers.get('content-type') || '';
+      if (/\.m3u8/.test(target) || /mpegurl/i.test(ct)) {
+        const self = u.origin + '/proxy?url=';
+        const abs = (x) => {
+          const href = new URL(x, target).href;
+          return /\.m3u8/.test(href) || full ? self + encodeURIComponent(href) + (full ? '&full=1' : '') : href;
+        };
+        const out = (await r.text()).split('\n').map((l) => {
+          l = l.trim();
+          if (!l) return l;
+          if (l.startsWith('#')) return l.replace(/URI="([^"]+)"/g, (_, x) => 'URI="' + abs(x) + '"');
+          return abs(l);
+        }).join('\n');
+        return new Response(out, { headers: { ...CORS, 'Content-Type': 'application/vnd.apple.mpegurl' } });
+      }
+      return new Response(r.body, { status: r.status, headers: { ...CORS, 'Content-Type': ct || 'application/octet-stream' } });
+    }
+    return new Response('PhimTV proxy OK', { headers: CORS });
+  },
+};
