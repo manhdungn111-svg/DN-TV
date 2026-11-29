@@ -9,6 +9,8 @@ const ALLOW = []; // ví dụ: ['nguonc.com', 'streamc.xyz']
 const UA = 'Mozilla/5.0 (Linux; Android 11; AFTMM) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36';
 const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*' };
 
+const json = (o) => new Response(JSON.stringify(o), { headers: { ...CORS, 'Content-Type': 'application/json' } });
+
 const allowed = (u) => {
   try {
     const h = new URL(u).hostname;
@@ -36,12 +38,23 @@ export default {
     const headers = { 'User-Agent': UA, Referer: origin + '/', Origin: origin };
 
     // 1) /m3u8?url=<trang embed> → {"m3u8": "..."} (tìm link .m3u8 trong mã nguồn trang)
+    //    Thử lần lượt Referer của chính trang embed, rồi của phim.nguonc.com.
     if (u.pathname === '/m3u8') {
-      const r = await fetch(target, { headers });
-      const html = (await r.text()).replace(/\\\//g, '/');
-      const m = html.match(/https?:\/\/[^"'\s<>\\]+?\.m3u8[^"'\s<>\\]*/);
-      return new Response(JSON.stringify({ m3u8: m ? m[0] : null }), {
-        headers: { ...CORS, 'Content-Type': 'application/json' },
+      for (const ref of [origin + '/', 'https://phim.nguonc.com/']) {
+        const r = await fetch(target, { headers: { ...headers, Referer: ref } });
+        const html = (await r.text()).replace(/\\\//g, '/');
+        const m = html.match(/https?:\/\/[^"'\s<>\\]+?\.m3u8[^"'\s<>\\]*/);
+        if (m) return json({ m3u8: m[0] });
+      }
+      return json({ m3u8: null });
+    }
+
+    // 1b) /peek?url=<trang embed> → xem 5000 ký tự đầu của trang (để gỡ lỗi khi m3u8 = null)
+    if (u.pathname === '/peek') {
+      const r = await fetch(target, { headers: { ...headers, Referer: 'https://phim.nguonc.com/' } });
+      const t = await r.text();
+      return new Response('status ' + r.status + ' | ' + t.length + ' ký tự\n\n' + t.slice(0, 5000), {
+        headers: { ...CORS, 'Content-Type': 'text/plain; charset=utf-8' },
       });
     }
 
