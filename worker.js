@@ -20,7 +20,16 @@ export default {
   async fetch(req) {
     if (req.method === 'OPTIONS') return new Response(null, { headers: CORS });
     const u = new URL(req.url);
-    const target = u.searchParams.get('url');
+    if (u.pathname === '/') return new Response('PhimTV proxy OK', { headers: CORS });
+
+    // Lấy tham số url=... (cho phép dán thẳng link embed có dấu & mà không cần mã hóa)
+    const raw = req.url.split('?').slice(1).join('?');
+    const i = raw.indexOf('url=');
+    let target = null;
+    if (i >= 0) {
+      target = raw.slice(i + 4);
+      if (/^https?%3A/i.test(target)) target = decodeURIComponent(target.split('&')[0]);
+    }
     if (!target || !allowed(target)) return new Response('bad url', { status: 400, headers: CORS });
 
     const origin = new URL(target).origin;
