@@ -406,7 +406,7 @@ async function open(slug,auto,item,res,back){
   try{
     const m=await detail(slug);
     if(!m.servers.length||!m.servers[0].eps.length)throw new Error('empty');
-    const c=st.cur;if(!c.name)c.name=m.name;if(!c.poster)c.poster=m.back;
+    const c=st.cur;if(!c.name)c.name=m.name;if(!c.origin)c.origin=m.origin;if(!c.poster)c.poster=m.back;
     const ck=()=>c.src+':'+c.slug,isFav=()=>D.fav.some(x=>x.k===ck());
     const favTxt=()=>isFav()?'♥ Đã thích':'♡ Yêu thích';
     d.innerHTML=`<div class="dh"><div class="bd" style="background-image:url('${esc(m.back)}')"></div><button class="f pill dback" id="dback"><svg class="ic" viewBox="0 0 24 24"><path d="M19 12H5M11 6l-6 6 6 6"/></svg>Quay lại</button><div class="hh">
@@ -498,21 +498,52 @@ function showBar(){
 }
 function seekBy(d){M.seek(M.time()+d);tick();showBar()}
 const epLabel=e=>/^\d+$/.test(e.name)?'Tập '+e.name:e.name;
-const PROXY=''; // Địa chỉ Cloudflare Worker (xem worker.js), ví dụ 'https://phim-proxy.ten-ban.workers.dev'
+const PROXY='https://dn-tv.manhdungn111.workers.dev'; // Địa chỉ Cloudflare Worker (xem worker.js), ví dụ 'https://phim-proxy.ten-ban.workers.dev'
 const PROXY_FULL=false; // true = cả đoạn video cũng đi qua proxy (tốn lượt gọi hơn, dùng khi bị chặn Referer)
 let playTok=0;
 const px=u=>PROXY+'/proxy?url='+encodeURIComponent(u)+(PROXY_FULL?'&full=1':'');
-async function playSrc(e,url,viaProxy){
+const altC={};
+// Với NguonC: nếu tập không phát được (embed bị chặn), tìm đúng phim đó trên KKPhim để phát bằng trình phát có đủ nút điều khiển.
+async function altSource(e){
+  const c=st.cur;if(!c||st.src!=='nc')return null;
+  let d=altC[c.slug];
+  if(d===undefined){
+    d=null;
+    try{
+      const K=SRC.kk.base,nm=norm(c.name||''),no=norm(c.origin||'');
+      for(const q of [c.name,c.origin].filter(Boolean)){
+        const j=await jget(`${K}/v1/api/tim-kiem?keyword=${encodeURIComponent(q)}&limit=10`);
+        const hit=((j.data&&j.data.items)||[]).find(x=>norm(x.name||'')===nm||(no&&norm(x.origin_name||'')===no));
+        if(hit){const m=await jget(`${K}/phim/${encodeURIComponent(hit.slug)}`);d=(m.episodes||[]).map(sv=>sv.server_data||[]);break}
+      }
+    }catch(x){}
+    altC[c.slug]=d;
+  }
+  if(!d)return null;
+  const num=t=>(String(t).match(/\d+/)||[])[0],n=num(e.name);
+  for(const sv of d){const f=sv.find(x=>x.link_m3u8&&(!n||num(x.name)===n));if(f)return f.link_m3u8}
+  return null;
+}
+async function tryAlt(e,tok){
+  const a=await altSource(e);
+  if(tok!==playTok||!a)return false;
+  toast('Đang phát từ nguồn KKPhim');
+  playSrc(Object.assign({},e,{embed:''}),a,false,true);
+  return true;
+}
+async function playSrc(e,url,viaProxy,alt){
   const v=$('#v'),tok=++playTok;
   if(!url&&e.embed&&PROXY){
     try{const j=await (await fetch(PROXY+'/m3u8?url='+encodeURIComponent(e.embed))).json();url=j.m3u8;viaProxy=true}catch(x){}
     if(tok!==playTok)return;
   }
-  if(!url){fallback(e);return}
+  if(!url){if(!alt&&await tryAlt(e,tok))return;if(tok===playTok)fallback(e);return}
   const src=viaProxy?px(url):url;
   const fail=()=>{
     if(tok!==playTok)return;
-    if(!viaProxy&&PROXY){if(st.hls){st.hls.destroy();st.hls=null}playSrc(e,url,true)}
+    if(st.hls){st.hls.destroy();st.hls=null}
+    if(!viaProxy&&PROXY)playSrc(e,url,true,alt);
+    else if(!alt)tryAlt(e,tok).then(ok=>{if(!ok&&tok===playTok)fallback(e)});
     else fallback(e);
   };
   if(window.Hls&&Hls.isSupported()){
