@@ -502,26 +502,32 @@ const PROXY='https://dn-tv.manhdungn111.workers.dev'; // Địa chỉ Cloudflare
 const PROXY_FULL=false; // true = cả đoạn video cũng đi qua proxy (tốn lượt gọi hơn, dùng khi bị chặn Referer)
 let playTok=0;
 const px=u=>PROXY+'/proxy?url='+encodeURIComponent(u)+(PROXY_FULL?'&full=1':'');
+const VER='2026-11-29d';
 const altC={};
+const nk=t=>norm(t||'').replace(/[^a-z0-9]+/g,' ').trim();
 // Với NguonC: nếu tập không phát được (embed bị chặn), tìm đúng phim đó trên KKPhim để phát bằng trình phát có đủ nút điều khiển.
 async function altSource(e){
   const c=st.cur;if(!c||st.src!=='nc')return null;
-  let d=altC[c.slug];
-  if(d===undefined){
-    d=null;
+  let x=altC[c.slug];
+  if(!x){
+    x={d:null,why:'Không tìm thấy phim này trên KKPhim'};
     try{
-      const K=SRC.kk.base,nm=norm(c.name||''),no=norm(c.origin||'');
-      for(const q of [c.name,c.origin].filter(Boolean)){
-        const j=await jget(`${K}/v1/api/tim-kiem?keyword=${encodeURIComponent(q)}&limit=10`);
-        const hit=((j.data&&j.data.items)||[]).find(x=>norm(x.name||'')===nm||(no&&norm(x.origin_name||'')===no));
-        if(hit){const m=await jget(`${K}/phim/${encodeURIComponent(hit.slug)}`);d=(m.episodes||[]).map(sv=>sv.server_data||[]);break}
+      const K=SRC.kk.base,nm=nk(c.name),no=nk(c.origin),bs=t=>(t||'').replace(/\(.*?\)/g,'').trim();
+      const qs=[...new Set([c.origin,c.name,bs(c.origin),bs(c.name)].filter(Boolean))];
+      for(const q of qs){
+        const j=await jget(`${K}/v1/api/tim-kiem?keyword=${encodeURIComponent(q)}&limit=20`);
+        const items=(j.data&&j.data.items)||[];
+        const hit=items.find(m=>{const a=nk(m.name),b=nk(m.origin_name);return (nm&&(a===nm||b===nm))||(no&&(a===no||b===no))});
+        if(hit){const m=await jget(`${K}/phim/${encodeURIComponent(hit.slug)}`);x.d=(m.episodes||[]).map(sv=>sv.server_data||[]);break}
       }
-    }catch(x){}
-    altC[c.slug]=d;
+    }catch(err){x.why='Không kết nối được KKPhim'}
+    if(x.d||x.why!=='Không kết nối được KKPhim')altC[c.slug]=x;
   }
-  if(!d)return null;
+  st.why=x.why;
+  if(!x.d)return null;
   const num=t=>(String(t).match(/\d+/)||[])[0],n=num(e.name);
-  for(const sv of d){const f=sv.find(x=>x.link_m3u8&&(!n||num(x.name)===n));if(f)return f.link_m3u8}
+  for(const sv of x.d){const f=sv.find(y=>y.link_m3u8&&(!n||num(y.name)===n));if(f)return f.link_m3u8}
+  st.why='KKPhim chưa có tập này';
   return null;
 }
 async function tryAlt(e,tok){
@@ -573,11 +579,12 @@ function startPlay(){
 }
 function fallback(e){
   if(!e.embed){toast('Không phát được tập này');return}
+  if(window.AndroidTV&&AndroidTV.openEmbed){const v0=$('#v');v0.pause();$('#pn').classList.remove('on');AndroidTV.openEmbed(e.embed);return}
   const v=$('#v');v.pause();v.style.display='none';
   const f=document.createElement('iframe');f.src=e.embed;f.allow='autoplay; fullscreen';f.allowFullscreen=true;
   $('#player').prepend(f);
   st.embed=true;$('#pc').style.display='none';$('#pn').classList.remove('on');
-  toast('Đang dùng trình phát dự phòng');
+  toast('Đang dùng trình phát dự phòng'+(st.why?' – '+st.why:''));st.why='';
 }
 function stopPlay(){
   const v=$('#v');
@@ -630,6 +637,7 @@ $('#v').addEventListener('ended',()=>{if(st.ep.i<st.ep.list.length-1)stepEp(1)})
 $('#v').addEventListener('pause',()=>{if(st.view==='player')showBar()});
 $('#v').addEventListener('playing',()=>{if(st.view==='player'&&!$('#pc').classList.contains('hide'))showBar()});
 window.addEventListener('popstate',()=>{if(st.view==='player'){st.pushed=false;stopPlay()}});
+window.__embedClosed=()=>{if(st.view==='player')stopPlay()};
 let lastSv=0;
 $('#v').addEventListener('timeupdate',()=>{
   const v=$('#v');
@@ -877,7 +885,8 @@ function renderAcct(){
     <section class="rs"><h2>Nguồn phim</h2><div class="btns pad">${Object.keys(SRC).map(k=>`<button class="f ghost${k===st.src?' on':''}" data-src="${k}">${SRC[k].name.replace('Nguồn: ','')}</button>`).join('')}</div></section>
     <section class="rs"><h2>Lịch sử xem</h2><div class="row" id="rh"></div>${D.hist.length?'<div class="btns pad"><button class="f ghost" id="b-ch">Xóa lịch sử</button></div>':''}</section>
     <section class="rs"><h2>Yêu thích</h2><div class="row" id="rf"></div></section>
-    <section class="rs"><h2>Sao lưu</h2><div class="pad o">${bk}</div></section>`;
+    <section class="rs"><h2>Sao lưu</h2><div class="pad o">${bk}</div></section>
+    <div class="pad o" style="opacity:.6">Phiên bản ${VER}</div>`;
   fillRow($('#rh'),D.hist,resume);
   fillRow($('#rf'),D.fav,m=>{if(m.src&&SRC[m.src]&&m.src!==st.src){st.src=m.src;D.src=m.src;save()}open(m.slug,false,m)});
 }
