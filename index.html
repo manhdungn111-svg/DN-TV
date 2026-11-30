@@ -398,7 +398,7 @@ async function showGrid(reset){
 
 /* ---------- Detail ---------- */
 async function open(slug,auto,item,res,back){
-  if(st.view!=='detail'){st.lastFocus=document.activeElement;st.dstack=[]}
+  if(st.view!=='detail'){st.lastFocus=document.activeElement;st.dstack=[];st.sy=$('#content').scrollTop}
   else if(!back&&st.cur)st.dstack.push(st.cur);
   st.cur=Object.assign({slug,name:'',poster:'',sub:''},item||{});st.cur.src=st.src;
   $('#homev').style.display='none';$('#rail').style.display='none';
@@ -456,6 +456,7 @@ async function loadRelated(c,name){
 function closeDetail(){
   if(st.dstack&&st.dstack.length){const pv=st.dstack.pop();open(pv.slug,false,pv,null,true);return}
   $('#detail').className='';$('#homev').style.display='';$('#rail').style.display='';st.view='home';
+  $('#content').scrollTop=st.sy||0;
   if(st.lastFocus&&document.body.contains(st.lastFocus))st.lastFocus.focus({preventScroll:true});
 }
 
@@ -502,7 +503,7 @@ const PROXY='https://dn-tv.manhdungn111.workers.dev'; // Địa chỉ Cloudflare
 const PROXY_FULL=false; // true = cả đoạn video cũng đi qua proxy (tốn lượt gọi hơn, dùng khi bị chặn Referer)
 let playTok=0;
 const px=u=>PROXY+'/proxy?url='+encodeURIComponent(u)+(PROXY_FULL?'&full=1':'');
-const VER='2026-11-29d';
+const VER='2026-11-30a';
 const altC={};
 const nk=t=>norm(t||'').replace(/[^a-z0-9]+/g,' ').trim();
 // Với NguonC: nếu tập không phát được (embed bị chặn), tìm đúng phim đó trên KKPhim để phát bằng trình phát có đủ nút điều khiển.
@@ -555,7 +556,7 @@ async function playSrc(e,url,viaProxy,alt){
   if(window.Hls&&Hls.isSupported()){
     const h=new Hls({maxBufferLength:30});st.hls=h;h.loadSource(src);h.attachMedia(v);
     h.on(Hls.Events.MANIFEST_PARSED,()=>v.play().catch(()=>{}));
-    h.on(Hls.Events.ERROR,(_,d)=>{if(d.fatal)fail()});
+    h.on(Hls.Events.ERROR,(_,d)=>{if(d.fatal){st.why='lỗi phát: '+(d.details||'?');fail()}});
   }else{v.src=src;v.play().catch(()=>{});v.onerror=fail}
 }
 function startPlay(){
@@ -667,8 +668,8 @@ function move(dir,rootArg){
   best.focus({preventScroll:true});
   if(best.closest('#rail')||best.closest('#modal')||best.closest('#pc'))return;
   if(best.closest('#pn')){best.scrollIntoView({block:'nearest'});return}
-  if(best.closest('#hero')||best.id==='q'||best.id==='pl')$('#content').scrollTo({top:0,behavior:'smooth'});
-  else best.scrollIntoView({block:'center',inline:'center',behavior:'smooth'});
+  if(best.closest('#hero')||best.id==='q'||best.id==='pl')$('#content').scrollTo({top:0,behavior:'auto'});
+  else best.scrollIntoView({block:'center',inline:'center',behavior:'auto'});
 }
 const KEYS={ArrowLeft:'left',ArrowRight:'right',ArrowUp:'up',ArrowDown:'down',37:'left',39:'right',38:'up',40:'down'};
 const isBack=e=>e.key==='Escape'||e.key==='BrowserBack'||e.key==='GoBack'||e.keyCode===10009||e.keyCode===461||(e.key==='Backspace'&&e.target.tagName!=='INPUT');
