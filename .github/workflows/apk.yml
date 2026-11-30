@@ -114,14 +114,22 @@ jobs:
           import android.app.Activity
           import android.graphics.Color
           import android.os.Bundle
+          import android.os.SystemClock
           import android.view.KeyEvent
+          import android.view.MotionEvent
           import android.view.View
           import android.webkit.JavascriptInterface
           import android.webkit.WebChromeClient
+          import android.webkit.WebResourceRequest
+          import android.webkit.WebResourceResponse
           import android.webkit.WebSettings
           import android.webkit.WebView
           import android.webkit.WebViewClient
           import android.widget.FrameLayout
+          import android.widget.Toast
+          import java.io.ByteArrayInputStream
+          import java.net.HttpURLConnection
+          import java.net.URL
 
           class MainActivity : Activity() {
 
@@ -140,12 +148,55 @@ jobs:
                   "var e=new KeyboardEvent('keydown',{key:'Escape',keyCode:27,bubbles:true,cancelable:true});" +
                   "t.dispatchEvent(e);return e.defaultPrevented})()"
 
-              private val autoplayJs = "(function(){var v=document.querySelector('video');if(v&&v.play){v.play()}})()"
+              // Tìm thẻ video ở mọi nơi: trang chính, shadow DOM và iframe cùng nguồn.
+              private val findJs = """function f(d){var v=d.querySelector('video');if(v)return v;var a=d.querySelectorAll('*');for(var i=0;i<a.length;i++){if(a[i].shadowRoot){v=f(a[i].shadowRoot);if(v)return v}}var fr=d.querySelectorAll('iframe');for(i=0;i<fr.length;i++){try{var dd=fr[i].contentDocument;if(dd){v=f(dd);if(v)return v}}catch(e){}}return null}"""
+
+              private val autoplayJs = "(function(){" + findJs + "var v=f(document);if(v&&v.play){v.play()}})()"
 
               private inner class Bridge {
                   @JavascriptInterface
                   fun openEmbed(url: String) {
                       runOnUiThread { showEmbed(url) }
+                  }
+              }
+
+              // Trang web đóng gói sẵn có nguồn "file://", nên một số máy chủ video chặn vì CORS.
+              // Ở đây app tự tải các tệp video (m3u8, ts, key, mp4...) rồi trả lại trang kèm tiêu đề cho phép.
+              private inner class MainClient : WebViewClient() {
+                  override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                      if (request == null) return null
+                      val u = request.url
+                      val scheme = u.scheme ?: return null
+                      if (scheme != "http" && scheme != "https") return null
+                      val path = (u.path ?: "").lowercase()
+                      val media = path.endsWith(".m3u8") || path.endsWith(".ts") || path.endsWith(".m4s") ||
+                          path.endsWith(".mp4") || path.endsWith(".key") || path.endsWith(".aac") || path.endsWith(".vtt")
+                      if (!media) return null
+                      return try {
+                          val c = URL(u.toString()).openConnection() as HttpURLConnection
+                          c.requestMethod = request.method
+                          c.connectTimeout = 15000
+                          c.readTimeout = 30000
+                          c.instanceFollowRedirects = true
+                          for ((k, v) in request.requestHeaders) {
+                              if (!k.equals("Origin", true) && !k.equals("Referer", true)) c.setRequestProperty(k, v)
+                          }
+                          c.setRequestProperty("User-Agent", ua)
+                          val code = c.responseCode
+                          val ct = c.contentType ?: "application/octet-stream"
+                          val mime = ct.substringBefore(';').trim()
+                          val enc = if (ct.contains("charset=", true)) ct.substringAfter("charset=").trim() else null
+                          val h = HashMap<String, String>()
+                          h["Access-Control-Allow-Origin"] = "*"
+                          h["Access-Control-Expose-Headers"] = "Content-Length,Content-Range"
+                          c.getHeaderField("Content-Range")?.let { h["Content-Range"] = it }
+                          c.getHeaderField("Accept-Ranges")?.let { h["Accept-Ranges"] = it }
+                          val stream = (if (code >= 400) c.errorStream else c.inputStream) ?: ByteArrayInputStream(ByteArray(0))
+                          val msg = c.responseMessage
+                          WebResourceResponse(mime, enc, code, if (msg.isNullOrBlank()) "OK" else msg, h, stream)
+                      } catch (e: Exception) {
+                          null
+                      }
                   }
               }
 
@@ -171,10 +222,14 @@ jobs:
                   root.setBackgroundColor(Color.BLACK)
                   web = WebView(this)
                   setup(web)
+                  web.webViewClient = MainClient()
+                  web.isFocusable = true
+                  web.isFocusableInTouchMode = true
                   web.addJavascriptInterface(Bridge(), "AndroidTV")
                   web.loadUrl(if (remoteUrl.isNotEmpty()) remoteUrl else "file:///android_asset/index.html")
                   root.addView(web, FrameLayout.LayoutParams(-1, -1))
                   setContentView(root)
+                  web.requestFocus()
                   immersive()
               }
 
@@ -208,6 +263,7 @@ jobs:
                   root.addView(w, FrameLayout.LayoutParams(-1, -1))
                   w.requestFocus()
                   embed = w
+                  Toast.makeText(this, "◀ ▶ tua • OK phát/dừng • Back thoát", Toast.LENGTH_LONG).show()
               }
 
               private fun closeEmbed(notify: Boolean) {
@@ -222,8 +278,36 @@ jobs:
                   }
               }
 
-              private fun videoJs(w: WebView, body: String) {
-                  w.evaluateJavascript("(function(){var x=document.querySelector('video');if(x){" + body + "}})()", null)
+              // Điều khiển thẻ video nếu tìm thấy; nếu không (video nằm trong iframe khác nguồn) thì chạy phương án dự phòng.
+              private fun withVideo(w: WebView, body: String, fallback: () -> Unit) {
+                  w.evaluateJavascript("(function(){" + findJs + "var x=f(document);if(!x)return 'no';" + body + ";return 'ok'})()") { r ->
+                      if (r == null || !r.contains("ok")) fallback()
+                  }
+              }
+
+              private fun forwardKey(w: View, code: Int) {
+                  w.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+                  w.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+              }
+
+              // Chạm giả vào giữa màn hình: bấm được nút phát/dừng của trình phát nằm trong iframe bất kỳ.
+              private fun tap(w: View) {
+                  val x = w.width / 2f
+                  val y = w.height / 2f
+                  val t = SystemClock.uptimeMillis()
+                  val d = MotionEvent.obtain(t, t, MotionEvent.ACTION_DOWN, x, y, 0)
+                  val u = MotionEvent.obtain(t, t + 60, MotionEvent.ACTION_UP, x, y, 0)
+                  w.dispatchTouchEvent(d)
+                  w.dispatchTouchEvent(u)
+                  d.recycle()
+                  u.recycle()
+              }
+
+              private fun isEmbedKey(code: Int): Boolean = when (code) {
+                  KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT,
+                  KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER,
+                  KeyEvent.KEYCODE_SPACE, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> true
+                  else -> false
               }
 
               override fun dispatchKeyEvent(e: KeyEvent): Boolean {
@@ -240,15 +324,18 @@ jobs:
                       }
                       return true
                   }
-                  if (em != null && e.action == KeyEvent.ACTION_DOWN) {
-                      when (e.keyCode) {
-                          KeyEvent.KEYCODE_DPAD_LEFT -> { videoJs(em, "x.currentTime-=10"); return true }
-                          KeyEvent.KEYCODE_DPAD_RIGHT -> { videoJs(em, "x.currentTime+=10"); return true }
-                          KeyEvent.KEYCODE_DPAD_CENTER,
-                          KeyEvent.KEYCODE_ENTER,
-                          KeyEvent.KEYCODE_SPACE,
-                          KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> { videoJs(em, "x.paused?x.play():x.pause()"); return true }
+                  if (em != null && isEmbedKey(e.keyCode)) {
+                      if (e.action == KeyEvent.ACTION_DOWN && e.repeatCount < 3) {
+                          when (e.keyCode) {
+                              KeyEvent.KEYCODE_DPAD_LEFT ->
+                                  withVideo(em, "x.currentTime-=10") { forwardKey(em, KeyEvent.KEYCODE_DPAD_LEFT) }
+                              KeyEvent.KEYCODE_DPAD_RIGHT ->
+                                  withVideo(em, "x.currentTime+=10") { forwardKey(em, KeyEvent.KEYCODE_DPAD_RIGHT) }
+                              else ->
+                                  withVideo(em, "x.paused?x.play():x.pause()") { tap(em) }
+                          }
                       }
+                      return true
                   }
                   return super.dispatchKeyEvent(e)
               }
